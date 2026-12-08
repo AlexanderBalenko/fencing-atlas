@@ -627,7 +627,8 @@ function renderList() {
     const src = (it.sources || []).map(x => (SRC[x.source] || {}).short).filter(Boolean);
     const wpn = (it.weapon || []).map(w => (V.weapons[w] || {}).label || w).map(x => x.split(" (")[0]);
     const who = it.structure === "asymmetric" && m.roles.length === 1 ? "у " + m.roles[0] : "";
-    box.append(h("button", { type: "button", class: "ex" + (REVIEWED[it.id] ? " seen" : ""), "aria-current": String(cur && cur.id === it.id), onclick: () => openFromList(it.id) },
+    box.append(h("a", { href: cardURL(it.id), class: "ex" + (REVIEWED[it.id] ? " seen" : ""), "aria-current": String(cur && cur.id === it.id),
+      onclick: e => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault(); openFromList(it.id); } },
       h("span", { class: "tick", title: REVIEWED[it.id] ? "просмотрено " + REVIEWED[it.id] : "" }, REVIEWED[it.id] ? "✓" : ""),
       h("span", { class: "info" }, h("span", { class: "nm" }, it.name),
         SHOW.listSource || who ? h("span", { class: "sm" }, [SHOW.listSource ? src[0] + (src.length > 1 ? ` +${src.length - 1}` : "") : "", SHOW.listSource ? wpn.join(", ") : "", who].filter(Boolean).join(" · ")) : null),
@@ -810,7 +811,7 @@ function videoBlock(it) {
   };
   const load = async () => {
     try {
-      const rows = await fetch(COMMENTS.api + "/videos?card=" + encodeURIComponent(it.id)).then(r => r.json());
+      const rows = await cardFetch("/videos?card=" + encodeURIComponent(it.id), it.id);
       if (!cur || cur.id !== it.id) return;
       list.innerHTML = "";
       if (!rows.length) list.append(h("p", { class: "meta" }, "Видео к этому упражнению пока нет. Есть свой разбор — предложите его ниже."));
@@ -868,6 +869,18 @@ function videoBlock(it) {
       h("div", { class: "fh" }, "Ссылкой на VK Видео"), form,
       h("div", { class: "fh", hidden: true, id: "vf-head-" + it.id }, "Файлом с телефона или компьютера"), fform));
 }
+/* Видео и обсуждение открытой карточки (2026-12-08): запрос уходит, только если карточка открыта дольше 0,35 с;
+   при переходе на другую — отменяется; дольше 15 с не ждём. Иначе при быстром листании запросы копятся в очередь. */
+const CARD_REQS = new Set();
+function cardFetch(path, id) {
+  return new Promise(r => setTimeout(r, 350)).then(() => {
+    if (!cur || cur.id !== id) throw new DOMException("stale", "AbortError");
+    const ac = new AbortController(); CARD_REQS.add(ac);
+    const t = setTimeout(() => ac.abort(), 15000);
+    return fetch(COMMENTS.api + path, { signal: ac.signal }).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .finally(() => { clearTimeout(t); CARD_REQS.delete(ac); });
+  });
+}
 let TS = null;   // загрузка скрипта Turnstile — один раз, по требованию
 function turnstileReady() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
@@ -911,7 +924,7 @@ function discussionBlock(it) {
     rows.filter(c => !c.parent || !rows.some(p => p.id === c.parent)).forEach(c => { list.append(one(c, false)); (kids[c.id] || []).forEach(k => list.append(one(k, true))); });
   };
   const load = async () => {
-    try { const rows = await fetch(COMMENTS.api + "/comments?card=" + encodeURIComponent(it.id)).then(r => r.json()); if (cur && cur.id === it.id) draw(rows); }
+    try { const rows = await cardFetch("/comments?card=" + encodeURIComponent(it.id), it.id); if (cur && cur.id === it.id) draw(rows); }
     catch (e) { list.innerHTML = ""; list.append(h("p", { class: "meta" }, navigator.onLine === false ? "Обсуждение видно, когда есть интернет." : "Обсуждение сейчас не загрузилось.")); }
   };
   const btn = h("button", { type: "submit", class: "primary" }, "Отправить");
@@ -1182,10 +1195,12 @@ function famNav(it) {
     h("button", { type: "button", class: "arr", disabled: i >= mem.length - 1 ? true : null, title: i < mem.length - 1 ? mem[i + 1].name : "", onclick: () => openEx(mem[i + 1].id) }, "›"));
 }
 function openEx(id) {
+  if (!cur || cur.id !== id) { CARD_REQS.forEach(a => a.abort()); CARD_REQS.clear(); }   // запросы прошлой карточки больше не нужны
   cur = byId.get(id) || null;
   if (cur) track("open", id);
   if (cur && COLLAPSED.has(cur.family)) { COLLAPSED.delete(cur.family); saveCollapsed(); }
-  if (cur && (urlId() !== id || (PUBLIC && location.hash))) history.replaceState(null, "", cardURL(id));
+  if (cur && urlId() !== id) history.pushState(null, "", cardURL(id));   // своя запись в истории — «назад» возвращает к прошлому упражнению (2026-12-08)
+  else if (cur && PUBLIC && location.hash) history.replaceState(null, "", cardURL(id));
   if (cur && PUBLIC) document.title = cur.name + " — Атлас упражнений";
   renderCard(); renderNotes(); renderList();
   const a = document.querySelector('.ex[aria-current="true"]');
